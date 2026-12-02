@@ -157,4 +157,7 @@
   <project name="feedback-download"
            path="feedback-download" />
 
+  <project name="production-script-adapter"
+           path="production-script-adapter" />
+
 </manifest>
