@@ -36,15 +36,15 @@ def api_request(
 
 def normalize_mapping(raw_mapping: Any) -> dict[str, tuple[str, str]]:
     if not isinstance(raw_mapping, dict):
-        raise ValueError("github_user_email_map must be an object")
+        raise ValueError("github_user_open_id_map must be an object")
     normalized: dict[str, tuple[str, str]] = {}
-    for login, email in raw_mapping.items():
-        if not isinstance(login, str) or not isinstance(email, str):
+    for login, open_id in raw_mapping.items():
+        if not isinstance(login, str) or not isinstance(open_id, str):
             raise ValueError("mapping keys and values must be strings")
         key = login.casefold()
-        value = (login, email.strip())
-        if not value[1] or (key in normalized and normalized[key] != value):
-            raise ValueError(f"ambiguous or empty mapping for {login}")
+        value = (login, open_id.strip())
+        if not value[1].startswith("ou_") or (key in normalized and normalized[key] != value):
+            raise ValueError(f"ambiguous or invalid open_id mapping for {login}")
         normalized[key] = value
     return normalized
 
@@ -167,27 +167,6 @@ def build_card(
     }
 
 
-def resolve_open_ids(token: str, emails: list[str]) -> tuple[dict[str, str], str]:
-    unique_emails = list(dict.fromkeys(email for email in emails if email))
-    if not unique_emails:
-        return {}, "no_email_to_resolve"
-    code, result = api_request(
-        "POST",
-        f"{FEISHU_BASE}/contact/v3/users/batch_get_id?user_id_type=open_id",
-        {"emails": unique_emails, "include_resigned": False},
-        token,
-    )
-    if code != 200 or result.get("code") != 0:
-        return {}, f"contact_lookup_failed:{result.get('code')}"
-    resolved: dict[str, str] = {}
-    for user in result.get("data", {}).get("user_list", []):
-        email = str(user.get("email") or "").casefold()
-        open_id = str(user.get("user_id") or "")
-        if email and open_id:
-            resolved[email] = open_id
-    return resolved, ""
-
-
 def add_recipient(
     recipients: dict[str, list[str]], open_id: str, role: str
 ) -> None:
@@ -217,16 +196,16 @@ def main() -> int:
     replay_pusher_only = os.environ.get("REPLAY_PUSHER_ONLY", "false").lower() == "true"
 
     config = json.loads(os.environ["FEISHU_NOTIFICATION_CONFIG"])
-    admin_email = str(config.get("admin_email") or "").strip()
-    mapping = normalize_mapping(config.get("github_user_email_map"))
-    if not admin_email:
-        raise ValueError("admin_email is required")
+    admin_open_id = str(config.get("admin_open_id") or "").strip()
+    mapping = normalize_mapping(config.get("github_user_open_id_map"))
+    if not admin_open_id.startswith("ou_"):
+        raise ValueError("admin_open_id is required")
 
     actor_login, actor_display, gaps = select_actor(
         event_name, event, fallback_actor, replay_actor
     )
     actor_entry = mapping.get(actor_login.casefold()) if actor_login else None
-    actor_email = actor_entry[1] if actor_entry else ""
+    actor_open_id = actor_entry[1] if actor_entry else ""
     if not actor_entry:
         gaps.append(f"missing_github_to_feishu_mapping:{actor_login or actor_display or 'unknown'}")
 
@@ -243,19 +222,6 @@ def main() -> int:
         token = ""
     else:
         token = str(token_result["tenant_access_token"])
-
-    resolved: dict[str, str] = {}
-    if token:
-        resolved, lookup_gap = resolve_open_ids(token, [admin_email, actor_email])
-        if lookup_gap:
-            gaps.append(lookup_gap)
-
-    admin_open_id = resolved.get(admin_email.casefold(), "")
-    actor_open_id = resolved.get(actor_email.casefold(), "") if actor_email else ""
-    if not admin_open_id and not replay_pusher_only:
-        gaps.append("admin_target_unresolved")
-    if actor_entry and not actor_open_id:
-        gaps.append(f"actor_target_unresolved:{actor_login}")
 
     recipients: dict[str, list[str]] = {}
     if not replay_pusher_only:

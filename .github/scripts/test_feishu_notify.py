@@ -46,8 +46,8 @@ class FeishuNotifyTests(unittest.TestCase):
         self.assertEqual(len(recipients), 2)
 
     def test_mapping_is_case_insensitive_but_exact(self):
-        mapping = MODULE.normalize_mapping({"Mox-Samuel": "admin@example.com"})
-        self.assertEqual(mapping["mox-samuel"][1], "admin@example.com")
+        mapping = MODULE.normalize_mapping({"Mox-Samuel": "ou_test_admin"})
+        self.assertEqual(mapping["mox-samuel"][1], "ou_test_admin")
         self.assertNotIn("samuel", mapping)
 
     def test_review_uses_event_sender(self):
