@@ -1,0 +1,114 @@
+name: Feishu DM Diagnostic
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify app identity and Samuel DM target
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_NOTIFICATION_CONFIG: ${{ secrets.FEISHU_NOTIFICATION_CONFIG }}
+          FEISHU_EXPECTED_APP_ID: ${{ secrets.FEISHU_EXPECTED_APP_ID }}
+          FEISHU_EXPECTED_ADMIN_OPEN_ID: ${{ secrets.FEISHU_EXPECTED_ADMIN_OPEN_ID }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          def request(method, url, data=None, token=None):
+              headers = {"Content-Type": "application/json; charset=utf-8"}
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              body = None if data is None else json.dumps(data).encode("utf-8")
+              req = urllib.request.Request(url, data=body, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      return resp.getcode(), json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  raw = exc.read().decode("utf-8", errors="replace")
+                  try:
+                      parsed = json.loads(raw)
+                  except Exception:
+                      parsed = {"code": exc.code, "msg": "non-JSON API error"}
+                  return exc.code, parsed
+
+          app_id = os.environ["FEISHU_APP_ID"]
+          app_secret = os.environ["FEISHU_APP_SECRET"]
+          config = json.loads(os.environ["FEISHU_NOTIFICATION_CONFIG"])
+          admin_email = config["admin_email"]
+          expected_app_id = os.environ["FEISHU_EXPECTED_APP_ID"]
+          expected_open_id = os.environ["FEISHU_EXPECTED_ADMIN_OPEN_ID"]
+
+          code, token_result = request(
+              "POST",
+              "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+              {"app_id": app_id, "app_secret": app_secret},
+          )
+          if code != 200 or token_result.get("code") != 0:
+              raise SystemExit(
+                  f"tenant token failed: http={code} code={token_result.get('code')}"
+              )
+          token = token_result["tenant_access_token"]
+
+          code, bot_result = request(
+              "GET", "https://open.feishu.cn/open-apis/bot/v3/info", token=token
+          )
+          bot = bot_result.get("bot", {}) if isinstance(bot_result, dict) else {}
+          print(f"bot_info_ok={code == 200 and bot_result.get('code') == 0}")
+          print(f"bot_app_name={bot.get('app_name', 'unknown')}")
+          same_app = app_id == expected_app_id
+          print(f"matches_local_hermes_app={same_app}")
+
+          target_open_id = ""
+          code, lookup_result = request(
+              "POST",
+              "https://open.feishu.cn/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id",
+              {"emails": [admin_email], "include_resigned": False},
+              token,
+          )
+          if code == 200 and lookup_result.get("code") == 0:
+              users = lookup_result.get("data", {}).get("user_list", [])
+              if users:
+                  target_open_id = users[0].get("user_id", "")
+          print(f"target_resolved_in_current_app={bool(target_open_id)}")
+
+          if not target_open_id and same_app:
+              target_open_id = expected_open_id
+              print("target_fallback=local_same_app_open_id")
+          if not target_open_id:
+              raise SystemExit(
+                  "cannot resolve Samuel in the current app namespace; no DM was sent"
+              )
+
+          marker = f"github-feishu-dm-diagnostic-{os.environ['GITHUB_RUN_ID']}"
+          text = (
+              "GitHub 通知迁移：Samuel 管理员私聊目标验证。"
+              f"\n验证标记：{marker}"
+              "\n本消息仅发送到管理员私聊，未向群聊发送测试。"
+          )
+          code, send_result = request(
+              "POST",
+              "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id",
+              {
+                  "receive_id": target_open_id,
+                  "msg_type": "text",
+                  "content": json.dumps({"text": text}, ensure_ascii=False),
+              },
+              token,
+          )
+          ok = code == 200 and send_result.get("code") == 0
+          print(f"dm_success={ok}")
+          print(f"diagnostic_marker={marker}")
+          if not ok:
+              raise SystemExit(
+                  f"DM failed: http={code} code={send_result.get('code')} msg={send_result.get('msg')}"
+              )
+          PY
