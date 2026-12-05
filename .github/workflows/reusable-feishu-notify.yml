@@ -1,4 +1,4 @@
-name: Reusable Feishu Notify (MoxHermes)
+name: Reusable Feishu Notify (P2P)
 
 on:
   workflow_call:
@@ -13,8 +13,9 @@ on:
         required: true
         type: string
       branch:
-        required: true
+        required: false
         type: string
+        default: ""
       event_name:
         required: false
         type: string
@@ -23,145 +24,74 @@ on:
         required: false
         type: string
         default: ""
+      replay_actor:
+        required: false
+        type: string
+        default: ""
+      replay_pusher_only:
+        required: false
+        type: boolean
+        default: false
+      replay_event_url:
+        required: false
+        type: string
+        default: ""
+      replay_message:
+        required: false
+        type: string
+        default: ""
     secrets:
       FEISHU_APP_ID:
         required: true
       FEISHU_APP_SECRET:
         required: true
+      FEISHU_NOTIFICATION_CONFIG:
+        required: true
 
 jobs:
   notify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Send notification to Feishu group via Bot API
+      - name: Checkout shared P2P notifier
+        uses: actions/checkout@v4
+        with:
+          repository: active-ailab/skills-manifest
+          ref: main
+          path: shared-notifier
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Notify Samuel and actual pusher or reviewer
+        id: notify
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_NOTIFICATION_CONFIG: ${{ secrets.FEISHU_NOTIFICATION_CONFIG }}
           REPO_NAME: ${{ inputs.repo_name }}
           REPO_URL: ${{ inputs.repo_url }}
           ACTOR: ${{ inputs.actor }}
-          BRANCH: ${{ inputs.branch }}
-          EVENT_NAME: ${{ inputs.event_name }}
-          COMMIT_MSG: ${{ inputs.commit_msg }}
+          REPLAY_ACTOR: ${{ inputs.replay_actor }}
+          REPLAY_PUSHER_ONLY: ${{ inputs.replay_pusher_only }}
+          REPLAY_EVENT_URL: ${{ inputs.replay_event_url }}
+          REPLAY_MESSAGE: ${{ inputs.replay_message }}
+        run: python3 shared-notifier/.github/scripts/feishu_notify.py
+
+      - name: Upload notification gap for replay
+        if: steps.notify.outputs.gap == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: feishu-notification-gap-${{ github.run_id }}
+          path: notification-gap.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Fail when a required private recipient was not notified
+        if: steps.notify.outputs.gap == 'true'
+        env:
+          GAP_REASON: ${{ steps.notify.outputs.gap_reason }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import urllib.error
-          import urllib.request
-          from datetime import datetime
-
-          APP_ID = os.environ["FEISHU_APP_ID"]
-          APP_SECRET = os.environ["FEISHU_APP_SECRET"]
-          GROUP_CHAT_ID = "oc_758bd8428500714ed58aabc5258cd34c"
-          TEMPLATE_ID = "AAqtmKDOFxVxs"
-          TEMPLATE_VERSION = "1.0.8"
-
-          def api_post(url, data, token=None):
-              headers = {"Content-Type": "application/json; charset=utf-8"}
-              if token:
-                  headers["Authorization"] = f"Bearer {token}"
-              req = urllib.request.Request(
-                  url,
-                  data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                  headers=headers,
-              )
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      return resp.getcode(), json.loads(resp.read().decode("utf-8"))
-              except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", errors="replace")
-                  try:
-                      parsed = json.loads(body)
-                  except Exception:
-                      parsed = {"raw": body}
-                  return e.code, parsed
-
-          code, token_resp = api_post(
-              "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
-              {"app_id": APP_ID, "app_secret": APP_SECRET},
-          )
-          if code != 200 or token_resp.get("code") != 0:
-              raise SystemExit(f"❌ 获取 tenant_access_token 失败: {token_resp}")
-          token = token_resp["tenant_access_token"]
-
-          now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-          repo = os.environ["REPO_NAME"]
-          url = os.environ["REPO_URL"]
-          actor = os.environ["ACTOR"]
-          branch = os.environ["BRANCH"]
-          event_name = os.environ.get("EVENT_NAME", "push")
-          msg = os.environ.get("COMMIT_MSG", "").strip() or f"{event_name} triggered by {actor}"
-
-          template_card = {
-              "type": "template",
-              "data": {
-                  "template_id": TEMPLATE_ID,
-                  "template_version_name": TEMPLATE_VERSION,
-                  "template_variable": {
-                      "update_text": "提交更新",
-                      "repo_name": repo,
-                      "updated_at": now,
-                      "actor_name": actor,
-                      "ref_branch": branch,
-                      "message_title": "更新内容",
-                      "message_body": msg,
-                      "ref_name": {
-                          "url": url,
-                          "pc_url": url,
-                          "ios_url": url,
-                          "android_url": url,
-                      },
-                  },
-              },
-          }
-
-          fallback_card = {
-              "config": {"wide_screen_mode": True},
-              "header": {
-                  "title": {"tag": "plain_text", "content": f"📦 {repo} 更新通知"},
-                  "template": "blue",
-              },
-              "elements": [
-                  {
-                      "tag": "div",
-                      "text": {
-                          "tag": "lark_md",
-                          "content": (
-                              f"**仓库：** [{repo}]({url})\n"
-                              f"**分支：** `{branch}`\n"
-                              f"**操作人：** {actor}\n"
-                              f"**时间：** {now}\n\n"
-                              f"**提交信息：**\n{msg}"
-                          ),
-                      },
-                  }
-              ],
-          }
-
-          def send_card(card):
-              return api_post(
-                  "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id",
-                  {
-                      "receive_id": GROUP_CHAT_ID,
-                      "msg_type": "interactive",
-                      "content": json.dumps(card, ensure_ascii=False),
-                  },
-                  token,
-              )
-
-          code, result = send_card(template_card)
-          if code == 200 and result.get("code") == 0:
-              print("✅ 通知发送成功（旧模板卡片）")
-              raise SystemExit(0)
-
-          err_text = json.dumps(result, ensure_ascii=False)
-          print(f"⚠️ 旧模板发送失败，准备降级: {err_text}")
-
-          code, result = send_card(fallback_card)
-          if code == 200 and result.get("code") == 0:
-              print("✅ 通知发送成功（降级普通卡片）")
-              raise SystemExit(0)
-
-          raise SystemExit(f"❌ 通知发送失败: {result}")
-          PY
+          echo "Required Feishu P2P notification is incomplete: ${GAP_REASON}" >&2
+          echo "Update FEISHU_NOTIFICATION_CONFIG, then use workflow_dispatch replay inputs." >&2
+          exit 1

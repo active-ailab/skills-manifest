@@ -3,7 +3,28 @@ name: Feishu Notify
 on:
   push:
     branches: [main, master]
+  pull_request_review:
+    branches: [main, master]
+    types: [submitted, edited, dismissed]
   workflow_dispatch:
+    inputs:
+      replay_actor:
+        description: Exact GitHub login from notification-gap.json
+        required: false
+        type: string
+      replay_pusher_only:
+        description: Send only the missing pusher or reviewer DM
+        required: false
+        type: boolean
+        default: false
+      replay_event_url:
+        description: Original GitHub event URL
+        required: false
+        type: string
+      replay_message:
+        description: Original event summary
+        required: false
+        type: string
 
 jobs:
   notify:
@@ -11,10 +32,15 @@ jobs:
     secrets:
       FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
       FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_NOTIFICATION_CONFIG: ${{ secrets.FEISHU_NOTIFICATION_CONFIG }}
     with:
       repo_name: ${{ github.event.repository.name }}
       repo_url: ${{ github.event.repository.html_url }}
-      actor: ${{ github.actor }}
+      actor: ${{ github.event.sender.login || github.actor }}
       branch: ${{ github.ref_name }}
       event_name: ${{ github.event_name }}
-      commit_msg: ${{ github.event.head_commit.message }}
+      commit_msg: ${{ github.event.head_commit.message || '' }}
+      replay_actor: ${{ inputs.replay_actor || '' }}
+      replay_pusher_only: ${{ inputs.replay_pusher_only || false }}
+      replay_event_url: ${{ inputs.replay_event_url || '' }}
+      replay_message: ${{ inputs.replay_message || '' }}
