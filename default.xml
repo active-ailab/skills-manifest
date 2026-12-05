@@ -160,4 +160,7 @@
   <project name="production-script-adapter"
            path="production-script-adapter" />
 
+  <project name="active-driver-board-review"
+           path="active-driver-board-review" />
+
 </manifest>
