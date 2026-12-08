@@ -163,4 +163,7 @@
   <project name="active-driver-board-review"
            path="active-driver-board-review" />
 
+  <project name="activie-gapp-style-edit"
+           path="activie-gapp-style-edit" />
+
 </manifest>
